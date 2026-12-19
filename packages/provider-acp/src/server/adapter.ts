@@ -148,6 +148,11 @@ import {
 } from "./sessionConfig.ts";
 import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
 import {
+  buildAntigravityCreditFallbackRequest,
+  isQuotaFailure,
+  runAntigravityCreditFallback,
+} from "./antigravityCreditFallback.ts";
+import {
   startsWithT3PromptInstructions,
   stripT3PromptInstructions,
   t3AcpPromptWithInstructions,
@@ -480,6 +485,8 @@ export interface AcpApprovalPresentation {
 }
 
 export interface AcpAdapterFlavor {
+  readonly creditFallbackEnabled?: Effect.Effect<boolean>;
+  readonly creditFallbackRunner?: typeof runAntigravityCreditFallback;
   readonly buildAttachmentPrompt?: (input: {
     readonly text: string;
     readonly attachments: ReadonlyArray<ChatAttachment>;
@@ -2167,6 +2174,9 @@ interface ActiveAcpTurn {
   promptSequence: number;
   /** The turn already resent a prompt after a resumable outcome failure. */
   outcomeResumed: boolean;
+  /** The turn already started a standalone Antigravity CLI AI-credit fallback retry. */
+  creditAttempt?: boolean;
+  creditRetryRunning?: boolean;
   /** Clock millis just before `session/prompt` was handed to the runtime. */
   promptSentAt: number | null;
   /** Completed when an update after dispatch matches `cancelAfterPromptStarts.isStart`. */
@@ -3057,6 +3067,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         let latestRuntimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy = input.runtimePolicy;
         const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
         const activeTurn = yield* Ref.make<ActiveAcpTurn | null>(null);
+        let creditHistory: { session: string; requests: string[] } | undefined;
         const promptSuggestionsEnabled = input.promptSuggestions ?? Effect.succeed(false);
         // Agents read client capabilities once at initialize, so the setting reaches new sessions.
         const advertisePromptSuggestions = yield* promptSuggestionsEnabled;
@@ -11410,6 +11421,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           },
         ): Effect.fn.Return<void> {
           if (context.finalized) return;
+          if (
+            context.creditRetryRunning &&
+            !context.interrupted &&
+            status !== "cancelled" &&
+            status !== "interrupted"
+          )
+            return;
           const settledStatus = context.interrupted ? "interrupted" : status;
           const threadDisposition = options?.threadDisposition ?? "reusable";
           context.finalizedStatus = settledStatus;
@@ -11660,7 +11678,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
 
         scheduleDeferredFinalize = Effect.fn("scheduleDeferredFinalize")(function* (context) {
           if (!defersFinalizeForBackgroundWork) return;
-          if (!context.promptSettled || context.finalized || context.interrupted) return;
+          if (
+            !context.promptSettled ||
+            context.finalized ||
+            context.interrupted ||
+            context.creditRetryRunning
+          )
+            return;
           if (hasDeferredBackgroundWork(context)) return;
           context.backgroundFinalizeGeneration += 1;
           const generation = context.backgroundFinalizeGeneration;
@@ -12447,6 +12471,99 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               context.appContextOffered = settle.appContext.before;
             }
           };
+          const tryAntigravityCreditFallback = Effect.fnUntraced(function* (
+            failure: OrchestrationV2ProviderFailure | undefined,
+          ): Effect.fn.Return<boolean> {
+            if (
+              driver !== "antigravity" ||
+              failure === undefined ||
+              settle.compactSession !== undefined ||
+              !flavor.creditFallbackEnabled ||
+              !isQuotaFailure(failure) ||
+              !(yield* flavor.creditFallbackEnabled)
+            ) {
+              return false;
+            }
+            const request = buildAntigravityCreditFallbackRequest(
+              driver,
+              context,
+              failure,
+              lastAssistantReply(context)?.text,
+              settle.promptParts,
+              hostPlatform,
+              creditHistory?.session === context.nativeThreadId
+                ? creditHistory.requests.slice(
+                    0,
+                    context.input.message.createdBy === "user" ? -1 : undefined,
+                  )
+                : [],
+            );
+            if (request === undefined) return false;
+            context.creditAttempt = true;
+            context.creditRetryRunning = true;
+            context.promptSettled = false;
+            context.backgroundFinalizeGeneration++;
+            yield* Deferred.succeed(context.promptWireSettled, undefined);
+            yield* cancelUnsettledReplyVerification(context);
+            const watchdog = context.inactivityWatchdog;
+            context.inactivityWatchdog = undefined;
+            if (watchdog !== undefined)
+              yield* Fiber.interrupt(watchdog).pipe(Effect.forkDetach, Effect.asVoid);
+            const itemId = `credit-${context.providerTurnId}`;
+            yield* appendText(
+              context,
+              "assistant",
+              "\n\nGemini quota reached. Retrying in Antigravity CLI with AI credits enabled.\n\n",
+              itemId,
+            );
+            // Release the runtime transition permit while the CLI runs so Stop remains usable.
+            yield* Effect.gen(function* () {
+              const stale = () =>
+                context.finalized || context.interrupted || superseded() || followsAgentWorkState;
+              const answer = stale()
+                ? null
+                : yield* Effect.promise((signal) =>
+                    (flavor.creditFallbackRunner ?? runAntigravityCreditFallback)(request, signal, {
+                      platform: hostPlatform,
+                      env: hostEnvironment,
+                    }),
+                  ).pipe(
+                    Effect.raceFirst(
+                      Effect.gen(function* () {
+                        while (!stale()) {
+                          yield* Effect.sleep(Duration.millis(150));
+                        }
+                        return null;
+                      }),
+                    ),
+                  );
+              yield* runRuntimeCallbackAtGeneration(
+                settle.generation,
+                Effect.gen(function* () {
+                  context.creditRetryRunning = false;
+                  if (context.finalized || superseded() || followsAgentWorkState) return;
+                  if (context.interrupted) {
+                    yield* finalizeTurn(context, "interrupted");
+                    return;
+                  }
+                  yield* terminalizeOpenForegroundTools(context, "failed");
+                  if (!answer) {
+                    yield* appendText(
+                      context,
+                      "assistant",
+                      "The CLI retry failed or timed out. Check standalone agy sign-in, model access and credit balance.",
+                      itemId,
+                    );
+                    yield* finalizeTurn(context, "failed", failure);
+                    return;
+                  }
+                  yield* appendText(context, "assistant", answer, itemId);
+                  yield* finalizeTurn(context, "completed");
+                }),
+              );
+            }).pipe(Effect.forkIn(sessionScope), Effect.asVoid);
+            return true;
+          });
           return Effect.acquireUseRelease(
             Effect.sync(() => {
               const pending = {};
@@ -12589,6 +12706,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     (context.interrupted
                       ? undefined
                       : stopReasonFailure(result.stopReason, result.error));
+                  if (failure !== undefined && (yield* tryAntigravityCreditFallback(failure)))
+                    return;
                   const status =
                     failure !== undefined
                       ? "failed"
@@ -12710,6 +12829,21 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   const agentAnswered =
                     Result.isSuccess(error) && error.success._tag === "AcpRequestError";
                   if (!interrupted) {
+                    if (
+                      driver === "antigravity" &&
+                      agentAnswered &&
+                      (yield* tryAntigravityCreditFallback(
+                        isQuotaFailure({ message: error.success.errorMessage })
+                          ? makeProviderFailure({
+                              class: "usage_limit",
+                              code: "QUOTA_EXHAUSTED",
+                              message: "Individual quota reached.",
+                            })
+                          : flavor.promptFailure?.(failure),
+                      ))
+                    ) {
+                      return;
+                    }
                     yield* terminalizeOpenForegroundTools(context, "failed", {
                       unstartedOnly: agentAnswered,
                     });
@@ -12758,6 +12892,21 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             // load/resume can invoke client methods; install the incoming policy before activation.
             latestRuntimePolicy = turnInput.runtimePolicy;
             const requestedSessionId = yield* nativeThreadId(driver, turnInput.providerThread);
+            if (
+              driver === "antigravity" &&
+              flavor.creditFallbackEnabled &&
+              turnInput.message.createdBy === "user"
+            ) {
+              const prior =
+                creditHistory?.session === requestedSessionId ? creditHistory.requests : [];
+              creditHistory = {
+                session: requestedSessionId,
+                requests: [
+                  ...prior.slice(-3),
+                  turnInput.message.text.slice(turnInput.inlineContextLength ?? 0).slice(-4000),
+                ],
+              };
+            }
             const restartAfterInterrupt = yield* restartRuntimeAfterTeardownIfRequired(
               turnInput.threadId,
             );
@@ -13311,7 +13460,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   if (context.finalized || context.interrupted) return false;
                   if (
                     trackSteer &&
-                    ((yield* Ref.get(pendingRuntimeRequests)).size > 0 || agentRequests.size > 0)
+                    (context.creditRetryRunning ||
+                      (yield* Ref.get(pendingRuntimeRequests)).size > 0 ||
+                      agentRequests.size > 0)
                   ) {
                     return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
                       driver,
