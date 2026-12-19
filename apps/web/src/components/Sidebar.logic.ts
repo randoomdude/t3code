@@ -52,7 +52,7 @@ import { THREAD_STATUS_TEXT } from "@t3tools/client-runtime/state/thread-activit
 import { observeIntersection } from "../lib/observeIntersection";
 import { deadlineAfter, deadlineStore, type ClockStore } from "@t3tools/client-runtime/clock";
 import { useDeadlinePassed } from "../hooks/useDeadline";
-import { legacyProjectCwdPreferenceKey } from "../uiStateStore";
+import { legacyProjectCwdPreferenceKey, resolveProjectExpanded } from "../uiStateStore";
 import { isElectron } from "../env";
 import { shouldShowThreadJumpHintsForModifiers } from "../keybindings";
 import { isTerminalFocused, subscribeToTerminalFocusChanges } from "../lib/terminalFocus";
@@ -1159,23 +1159,106 @@ export function resolveWindowTitleThreadStatus(
 
 export { resolveProjectFolderDot as resolveSidebarFolderDot } from "@t3tools/client-runtime/state/thread-list";
 
-/**
- * Keys the old per-project sidebar saved folder open state under, most
- * specific first, for `resolveProjectExpanded`. Boring folders read and write
- * the same keys, so a legacy user's closed folders stay closed after regrouping.
- */
-export function sidebarFolderExpansionKeys(group: {
+export interface FolderKeyGroup {
   readonly projectKey: string;
   readonly memberProjects: ReadonlyArray<{
     readonly physicalProjectKey: string;
     readonly workspaceRoot: string;
   }>;
-}): string[] {
+}
+
+// Legacy path-only preferences are read as a fallback. Writing them would change
+// unrelated folders with the same path on another environment, even when hidden.
+export function sidebarFolderExpansionKeys(group: FolderKeyGroup): string[] {
   return [
     group.projectKey,
     ...group.memberProjects.map((member) => member.physicalProjectKey),
     ...group.memberProjects.map((member) => legacyProjectCwdPreferenceKey(member.workspaceRoot)),
   ];
+}
+
+function setFolderKeys(
+  updates: Record<string, boolean>,
+  group: FolderKeyGroup,
+  expanded: boolean,
+): void {
+  updates[group.projectKey] = expanded;
+  for (const member of group.memberProjects) {
+    updates[member.physicalProjectKey] = expanded;
+  }
+}
+
+/**
+ * Expansion updates for clicking a project folder header. With `accordion`,
+ * opening a folder closes every other one; closing the open folder is always allowed.
+ */
+export function planProjectFolderToggle(input: {
+  readonly group: FolderKeyGroup;
+  readonly folders: readonly FolderKeyGroup[];
+  readonly projectExpandedById: Readonly<Record<string, boolean>>;
+  readonly accordion: boolean;
+}): Record<string, boolean> {
+  const { group, folders, projectExpandedById, accordion } = input;
+  const expanded = resolveProjectExpanded(projectExpandedById, sidebarFolderExpansionKeys(group));
+  return accordion && !expanded
+    ? planCollapseOtherProjectFolders(group, folders)
+    : planAllProjectFoldersExpanded([group], !expanded);
+}
+
+/** Closes every folder but `targetGroup` and makes sure `targetGroup` is open. */
+export function planCollapseOtherProjectFolders(
+  targetGroup: FolderKeyGroup,
+  folders: readonly FolderKeyGroup[],
+): Record<string, boolean> {
+  const updates: Record<string, boolean> = {};
+  for (const folder of folders) {
+    if (folder.projectKey !== targetGroup.projectKey) setFolderKeys(updates, folder, false);
+  }
+  setFolderKeys(updates, targetGroup, true);
+  return updates;
+}
+
+/** Opens every folder but `targetGroup`, which keeps its state. With no target, opens all. */
+export function planOpenOtherProjectFolders(
+  targetGroup: FolderKeyGroup | null | undefined,
+  folders: readonly FolderKeyGroup[],
+): Record<string, boolean> {
+  const updates: Record<string, boolean> = {};
+  for (const folder of folders) {
+    if (targetGroup && folder.projectKey === targetGroup.projectKey) continue;
+    setFolderKeys(updates, folder, true);
+  }
+  return updates;
+}
+
+export function planAllProjectFoldersExpanded(
+  folders: readonly FolderKeyGroup[],
+  expanded: boolean,
+): Record<string, boolean> {
+  const updates: Record<string, boolean> = {};
+  for (const folder of folders) setFolderKeys(updates, folder, expanded);
+  return updates;
+}
+
+export function getProjectFoldersExpansionState(
+  folders: readonly FolderKeyGroup[],
+  projectExpandedById: Readonly<Record<string, boolean>>,
+  excludeProjectKey?: string | null,
+): { readonly hasFolders: boolean; readonly anyExpanded: boolean; readonly anyCollapsed: boolean } {
+  let hasFolders = false;
+  let anyExpanded = false;
+  let anyCollapsed = false;
+  for (const folder of folders) {
+    if (folder.projectKey === excludeProjectKey) continue;
+    hasFolders = true;
+    if (resolveProjectExpanded(projectExpandedById, sidebarFolderExpansionKeys(folder))) {
+      anyExpanded = true;
+    } else {
+      anyCollapsed = true;
+    }
+    if (anyExpanded && anyCollapsed) break;
+  }
+  return { hasFolders, anyExpanded, anyCollapsed };
 }
 
 /**
