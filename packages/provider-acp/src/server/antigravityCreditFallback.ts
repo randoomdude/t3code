@@ -7,9 +7,11 @@ import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
 
 export const ANTIGRAVITY_QUOTA_MESSAGE = "You have reached your Antigravity quota for this period.";
 const INDIVIDUAL_QUOTA_PATTERN = /^(?:⚠️?\s*)?Individual quota reached\b/i;
-const GEMINI_MODEL_PATTERN = /^gemini-[a-z0-9-]+$/;
+const CREDIT_ELIGIBLE_MODEL_PATTERN = /^(?:gemini|claude-(?:opus|sonnet))-[a-z0-9-]+$/;
 const GEMINI_EFFORT_MODEL_PATTERN = /^gemini-(4-(neon|carbon|hydrogen)|helium)$/;
-const VALID_THOUGHT_LEVEL_PATTERN = /^(low|medium|high|xhigh)$/;
+const CLAUDE_EFFORT_MODEL_PATTERN = /^claude-(?:opus|sonnet)-\d+-\d+$/;
+const VALID_GEMINI_THOUGHT_LEVEL_PATTERN = /^(low|medium|high|xhigh)$/;
+const VALID_CLAUDE_THOUGHT_LEVEL_PATTERN = /^(low|medium|high)$/;
 // Strip SSH_CONNECTION too so standalone agy uses the OS keyring instead of forcing empty file token storage.
 const STRIPPED_ENV_KEY_PATTERN =
   /^(AGY_|ANTIGRAVITY_|GEMINI_|GOOGLE_|T3_|ELECTRON_|SSH_CONNECTION$)/i;
@@ -177,6 +179,29 @@ function defaultResolveExecutable(
   return "agy";
 }
 
+function resolveCreditFallbackModel(model: string, rawThoughtLevel: unknown): string {
+  if (GEMINI_EFFORT_MODEL_PATTERN.test(model)) {
+    const level =
+      typeof rawThoughtLevel === "string" &&
+      VALID_GEMINI_THOUGHT_LEVEL_PATTERN.test(rawThoughtLevel)
+        ? rawThoughtLevel
+        : "medium";
+    return `${model}-${level}`;
+  }
+  if (CLAUDE_EFFORT_MODEL_PATTERN.test(model)) {
+    // Standalone agy accepts low/medium/high for Claude 5.5 models and rejects xhigh.
+    const level =
+      rawThoughtLevel === "xhigh"
+        ? "high"
+        : typeof rawThoughtLevel === "string" &&
+            VALID_CLAUDE_THOUGHT_LEVEL_PATTERN.test(rawThoughtLevel)
+          ? rawThoughtLevel
+          : "medium";
+    return `${model}-${level}`;
+  }
+  return model;
+}
+
 export function buildAntigravityCreditFallbackRequest(
   driver: string,
   ctx: AntigravityCreditFallbackContext,
@@ -208,7 +233,7 @@ export function buildAntigravityCreditFallbackRequest(
     typeof runtimePolicy?.cwd !== "string" ||
     runtimePolicy.cwd.trim().length === 0 ||
     typeof modelSelection.model !== "string" ||
-    !GEMINI_MODEL_PATTERN.test(modelSelection.model)
+    !CREDIT_ELIGIBLE_MODEL_PATTERN.test(modelSelection.model)
   ) {
     return undefined;
   }
@@ -218,14 +243,7 @@ export function buildAntigravityCreditFallbackRequest(
   const rawThoughtLevel = modelSelection.options?.find(
     (option) => option.id === "thought_level",
   )?.value;
-  let model = modelSelection.model;
-  if (GEMINI_EFFORT_MODEL_PATTERN.test(model)) {
-    const level =
-      typeof rawThoughtLevel === "string" && VALID_THOUGHT_LEVEL_PATTERN.test(rawThoughtLevel)
-        ? rawThoughtLevel
-        : "medium";
-    model = `${model}-${level}`;
-  }
+  const model = resolveCreditFallbackModel(modelSelection.model, rawThoughtLevel);
 
   const mode = resolvePermissionMode(
     runtimePolicy.interactionMode,

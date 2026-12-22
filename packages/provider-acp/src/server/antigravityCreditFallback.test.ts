@@ -213,9 +213,44 @@ describe("buildAntigravityCreditFallbackRequest", () => {
     ["empty prompt text", "antigravity", makeContext({ text: "   \n\t " }), quotaFailure, []],
     ["missing cwd", "antigravity", makeContext({ cwd: "  " }), quotaFailure, []],
     [
-      "non-gemini model",
+      "unsupported claude haiku model",
       "antigravity",
-      makeContext({ model: "claude-sonnet-4" }),
+      makeContext({ model: "claude-haiku-5-5" }),
+      quotaFailure,
+      [],
+    ],
+    [
+      "unsupported claude fable model",
+      "antigravity",
+      makeContext({ model: "claude-fable-5-2" }),
+      quotaFailure,
+      [],
+    ],
+    [
+      "non-eligible gpt model",
+      "antigravity",
+      makeContext({ model: "gpt-6.3-astra" }),
+      quotaFailure,
+      [],
+    ],
+    [
+      "claude model with disallowed characters",
+      "antigravity",
+      makeContext({ model: "claude-opus-4.6" }),
+      quotaFailure,
+      [],
+    ],
+    [
+      "antigravity default alias",
+      "antigravity",
+      makeContext({ model: "antigravity-default" }),
+      quotaFailure,
+      [],
+    ],
+    [
+      "claudeAgent driver with claude model",
+      "claudeAgent",
+      makeContext({ model: "claude-opus-5-5" }),
       quotaFailure,
       [],
     ],
@@ -307,6 +342,20 @@ describe("buildAntigravityCreditFallbackRequest", () => {
     ["gemini-4-hydrogen", "high", "gemini-4-hydrogen-high"],
     ["gemini-2-pro", "high", "gemini-2-pro"],
     ["gemini-3-flash", "low", "gemini-3-flash"],
+    ["claude-opus-5-5", "low", "claude-opus-5-5-low"],
+    ["claude-opus-5-5", "medium", "claude-opus-5-5-medium"],
+    ["claude-opus-5-5", "high", "claude-opus-5-5-high"],
+    ["claude-opus-5-5", "xhigh", "claude-opus-5-5-high"],
+    ["claude-opus-5-5", "invalid", "claude-opus-5-5-medium"],
+    ["claude-opus-5-5", undefined, "claude-opus-5-5-medium"],
+    ["claude-sonnet-5-5", "low", "claude-sonnet-5-5-low"],
+    ["claude-sonnet-5-5", "medium", "claude-sonnet-5-5-medium"],
+    ["claude-sonnet-5-5", "high", "claude-sonnet-5-5-high"],
+    ["claude-sonnet-5-5", "xhigh", "claude-sonnet-5-5-high"],
+    ["claude-sonnet-5-5", "invalid", "claude-sonnet-5-5-medium"],
+    ["claude-sonnet-5-5", undefined, "claude-sonnet-5-5-medium"],
+    ["claude-opus-5-5-high", "low", "claude-opus-5-5-high"],
+    ["claude-sonnet-5-5-low", "high", "claude-sonnet-5-5-low"],
   ])("maps model %s with thought_level %s to %s", (model, level, expectedModel) => {
     const options = level === undefined ? [] : [{ id: "thought_level", value: level }];
     const request = buildAntigravityCreditFallbackRequest(
@@ -319,6 +368,29 @@ describe("buildAntigravityCreditFallbackRequest", () => {
     );
     expect(getArgValue(request!.args, "--model")).toBe(expectedModel);
   });
+
+  it.each([
+    ["claude-opus-5-5", null, "claude-opus-5-5-high"],
+    ["claude-opus-5-5", "subagent", "claude-opus-5-5-high"],
+    ["claude-sonnet-5-5", null, "claude-sonnet-5-5-high"],
+    ["claude-sonnet-5-5", "subagent", "claude-sonnet-5-5-high"],
+  ] as const)(
+    "allows %s when relationshipToParent is %s",
+    (model, relationshipToParent, expectedModel) => {
+      const ctx = makeContext({ model, options: [{ id: "thought_level", value: "high" }] });
+      const request = buildAntigravityCreditFallbackRequest(
+        "antigravity",
+        { ...ctx, input: { ...ctx.input, appThread: { lineage: { relationshipToParent } } } },
+        quotaFailure,
+        null,
+        [],
+        "win32",
+      );
+      expect(request).toBeDefined();
+      expect(getArgValue(request!.args, "--model")).toBe(expectedModel);
+      expect(parseSettings(request!.args)).toEqual({ useG1Credits: true });
+    },
+  );
 
   it.each([
     ["plan", "full-access", "win32", "plan", true],

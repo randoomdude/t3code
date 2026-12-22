@@ -1227,9 +1227,14 @@ export const AntigravityDriver: ProviderDriver<
           // Paid retries require a local opt-in for this personal Google profile.
           creditFallbackEnabled:
             auth.authMethod === "oauth-personal"
-              ? fileSystem
-                  .exists(path.join(profileDirectory, "allow-gemini-credit-retry"))
-                  .pipe(Effect.orElseSucceed(() => false))
+              ? Effect.all([
+                  fileSystem
+                    .exists(path.join(profileDirectory, "allow-antigravity-credit-retry"))
+                    .pipe(Effect.orElseSucceed(() => false)),
+                  fileSystem
+                    .exists(path.join(profileDirectory, "allow-gemini-credit-retry"))
+                    .pipe(Effect.orElseSucceed(() => false)),
+                ]).pipe(Effect.map(([neutral, legacy]) => neutral || legacy))
               : Effect.succeed(false),
           instanceId,
           selfInvocation,

@@ -12513,7 +12513,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             yield* appendText(
               context,
               "assistant",
-              "\n\nGemini quota reached. Retrying in Antigravity CLI with AI credits enabled.\n\n",
+              "\n\nAntigravity quota reached. Retrying in Antigravity CLI with AI credits enabled.\n\n",
               itemId,
             );
             // Release the runtime transition permit while the CLI runs so Stop remains usable.
