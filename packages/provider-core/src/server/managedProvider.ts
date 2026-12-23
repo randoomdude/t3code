@@ -631,7 +631,9 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     if (snapshot.auth.status !== "authenticated") return undefined;
     if (input.recoverUsageOnInterval && snapshot.usageLimits?.unavailable?.reason === "probeFailed")
       return input.checkUsageLimits;
-    return snapshot.usageLimits?.windows.length ? input.refreshUsageOnInterval : undefined;
+    return snapshot.usageLimits?.windows.length || snapshot.usageLimits?.deepSeekFree
+      ? input.refreshUsageOnInterval
+      : undefined;
   };
 
   const needsProviderRefresh = (snapshot: ServerProvider) =>

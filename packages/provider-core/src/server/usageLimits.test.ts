@@ -21,6 +21,31 @@ const weekly = {
 const published = { checkedAt, windows: [session, weekly] };
 
 describe("applyUsageLimitsUpdate", () => {
+  it("keeps local DeepSeek totals independent of workspace updates and failures", () => {
+    const period = {
+      requests: 2,
+      input: 1,
+      output: 2,
+      reasoning: 3,
+      cached: 4,
+      cost: 0,
+      limits: 1,
+    };
+    const deepSeekFree = { today: period, week: period };
+    const probed = resolveUsageLimitsAfterProbe({
+      published,
+      probed: { checkedAt, windows: [], unavailable: { reason: "probeFailed" }, deepSeekFree },
+    });
+    expect(probed).toEqual({ ...published, deepSeekFree });
+    expect(
+      applyUsageLimitsUpdate({
+        previous: probed,
+        checkedAt,
+        update: { windows: [{ ...weekly, usedPercent: 21 }] },
+      })?.deepSeekFree,
+    ).toEqual(deepSeekFree);
+  });
+
   it("returns the published object itself when no window moved", () => {
     const next = applyUsageLimitsUpdate({
       previous: published,
