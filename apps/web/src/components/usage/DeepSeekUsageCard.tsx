@@ -1,4 +1,4 @@
-import type { DeepSeekFreeUsage } from "@t3tools/contracts";
+import type { DeepSeekFreeUsage } from "@t3tools/contracts/providerUsageLimits";
 import { useGT } from "gt-react";
 import { useSyncExternalStore } from "react";
 

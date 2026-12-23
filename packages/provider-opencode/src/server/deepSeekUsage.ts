@@ -1,6 +1,6 @@
 import * as NodeSqlite from "node:sqlite";
 
-import type { DeepSeekFreeUsage } from "@t3tools/contracts";
+import type { DeepSeekFreeUsage } from "@t3tools/contracts/providerUsageLimits";
 import * as DateTime from "effect/DateTime";
 
 function emptyPeriod() {
