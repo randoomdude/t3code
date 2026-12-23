@@ -150,7 +150,7 @@ import { registerAdvanceToNextThread } from "../advanceToNextThread";
 import { registerSettleAndAdvance, registerSnoozeAndAdvance } from "../settleAndAdvance";
 import { resolveThreadActionProjectRef, startNewThreadFromContext } from "../lib/chatThreadActions";
 import { readNewThreadProjectRef } from "../lib/newThreadProject";
-import { useClientSettings } from "../hooks/useSettings";
+import { updateClientSettings, useClientSettings } from "../hooks/useSettings";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import {
@@ -208,6 +208,11 @@ import { popOutThread } from "../threadPopoutActions";
 import {
   applySidebarThreadDrop,
   groupSidebarThreadsByProject,
+  getProjectFoldersExpansionState,
+  planAllProjectFoldersExpanded,
+  planCollapseOtherProjectFolders,
+  planOpenOtherProjectFolders,
+  planProjectFolderToggle,
   sidebarFolderExpansionKeys,
   buildBulkTitleRegenerationContextMenuItem,
   buildBulkUnpinContextMenuItem,
@@ -276,6 +281,7 @@ import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
 import { restoreFocusOnThreadReenter } from "../lib/terminalFocus";
 import { SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
+import { SidebarProjectOrganizeMenu } from "./sidebar/SidebarProjectOrganizeMenu";
 import { SidebarProjectScopeMenu } from "./sidebar/SidebarProjectScopeMenu";
 import {
   composerDraftHasUserContent,
@@ -414,6 +420,7 @@ function SidebarSortableContext({
 
 const EMPTY_PROVIDER_ENTRIES: ReadonlyMap<string, SidebarProviderEntry> = new Map();
 const EMPTY_THREADS: readonly EnvironmentThreadShell[] = [];
+const EMPTY_PROJECT_FOLDER_GROUPS: readonly SidebarProjectSnapshot[] = [];
 const EMPTY_DRAFT_IDS: readonly DraftId[] = [];
 
 const REVEAL_ROW_CLASS_NAME =
@@ -545,6 +552,8 @@ function useSidebarThreads(input: {
   readonly folderGroups: readonly SidebarProjectSnapshot[] | null;
   // Keeps folders with no active threads, so a project the user filtered to or pinned can start one.
   readonly keepEmptyFolders: (group: SidebarProjectSnapshot) => boolean;
+  // Opening a folder closes the others.
+  readonly accordion: boolean;
 }) {
   const {
     projectScopeKey,
@@ -558,6 +567,7 @@ function useSidebarThreads(input: {
     departingThreadKey,
     folderGroups,
     keepEmptyFolders: keepEmpty,
+    accordion,
   } = input;
   const shelfRouteThreadKey = routeRowThreadKey === departingThreadKey ? null : routeRowThreadKey;
   // Folders already separate the work, so boring mode has no Working shelf.
@@ -586,7 +596,7 @@ function useSidebarThreads(input: {
   );
   // Shared with the old per-project sidebar, so folders keep their open state.
   const projectExpandedById = useUiStateStore((store) => store.projectExpandedById);
-  const setProjectExpanded = useUiStateStore((store) => store.setProjectExpanded);
+  const setProjectExpandedMap = useUiStateStore((store) => store.setProjectExpandedMap);
   const [showAllFolderKeys, setShowAllFolderKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [settledTail, setSettledTail] = useState({
     scopeKey: projectScopeKey,
@@ -674,6 +684,32 @@ function useSidebarThreads(input: {
             canShowLess: showAll && hidden.length > 0,
           };
         });
+  const projectFolderGroups =
+    projectFolders?.map((folder) => folder.group) ?? EMPTY_PROJECT_FOLDER_GROUPS;
+  const toggleProjectFolder = useStableCallback((group: SidebarProjectSnapshot) => {
+    setProjectExpandedMap(
+      planProjectFolderToggle({
+        group,
+        folders: projectFolderGroups,
+        projectExpandedById,
+        accordion,
+      }),
+    );
+  });
+  const collapseOtherProjectFolders = useStableCallback((group: SidebarProjectSnapshot) => {
+    if (projectFolders !== null) {
+      setProjectExpandedMap(planCollapseOtherProjectFolders(group, projectFolderGroups));
+    }
+  });
+  const openOtherProjectFolders = useStableCallback((group: SidebarProjectSnapshot) => {
+    setProjectExpandedMap(planOpenOtherProjectFolders(group, projectFolderGroups));
+  });
+  const collapseAllProjectFolders = useStableCallback(() => {
+    setProjectExpandedMap(planAllProjectFoldersExpanded(projectFolderGroups, false));
+  });
+  const openAllProjectFolders = useStableCallback(() => {
+    setProjectExpandedMap(planAllProjectFoldersExpanded(projectFolderGroups, true));
+  });
   const orderedThreads = [
     ...pinnedThreads,
     ...(projectFolders === null
@@ -724,10 +760,13 @@ function useSidebarThreads(input: {
     workingShelfExpanded,
     toggleWorkingShelf: () => setWorkingShelfExpanded((value) => !value),
     projectFolders,
-    toggleProjectFolder: (group: SidebarProjectSnapshot) => {
-      const keys = sidebarFolderExpansionKeys(group);
-      setProjectExpanded(keys, !resolveProjectExpanded(projectExpandedById, keys));
-    },
+    projectFolderGroups,
+    projectExpandedById,
+    toggleProjectFolder,
+    collapseOtherProjectFolders,
+    openOtherProjectFolders,
+    collapseAllProjectFolders,
+    openAllProjectFolders,
     toggleProjectFolderShowAll: (projectKey: string) =>
       setShowAllFolderKeys((current) => {
         const next = new Set(current);
@@ -1107,9 +1146,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     },
   });
   const boringSidebarEnabled = useClientSettings((settings) => settings.boringSidebarEnabled);
-  const manualProjectOrder = useClientSettings(
-    (settings) => settings.sidebarProjectSortOrder === "manual",
-  );
+  const projectSortOrder = useClientSettings((settings) => settings.sidebarProjectSortOrder);
+  const manualProjectOrder = projectSortOrder === "manual";
+  const boringSidebarAccordion = useClientSettings((settings) => settings.boringSidebarAccordion);
   const folderRowsMultiline = useClientSettings((settings) => settings.boringSidebarMultilineRows);
   const groupTintEnabled = useClientSettings((settings) => settings.sidebarThreadGroupTint);
   const storedRowLayout = useClientSettings((settings) => settings.sidebarRowLayout);
@@ -1412,52 +1451,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const target = entry?.targetProject ?? group;
     void handleNewThread(readNewThreadProjectRef(scopeProjectRef(target.environmentId, target.id)));
   });
-  const handleProjectFolderContextMenu = useStableCallback(
-    (
-      group: SidebarProjectSnapshot,
-      position: { x: number; y: number },
-      source: ContextMenuSource,
-    ) => {
-      const api = readLocalApi();
-      if (!api) return;
-      void (async () => {
-        const clicked = await settlePromise(() =>
-          api.contextMenu.show(
-            [
-              { id: "new-thread", label: gt`New thread` },
-              { id: "copy-path", label: gt`Copy path` },
-              ...(canPinProject(group)
-                ? [
-                    group.pinned
-                      ? { id: "unpin", label: gt`Unpin project`, icon: "pin-off" }
-                      : { id: "pin", label: gt`Pin project`, icon: "pin" },
-                  ]
-                : []),
-              { id: "project-settings", label: gt`Project settings`, icon: "settings" },
-            ],
-            position,
-            source,
-          ),
-        );
-        if (clicked._tag === "Failure") return;
-        switch (clicked.value) {
-          case "new-thread":
-            startThreadInProjectFolder(group);
-            return;
-          case "copy-path":
-            copyPathToClipboard(group.workspaceRoot, { path: group.workspaceRoot });
-            return;
-          case "pin":
-          case "unpin":
-            setProjectGroupPinned(group, clicked.value === "pin");
-            return;
-          case "project-settings":
-            openProjectSettings(group);
-            return;
-        }
-      })();
-    },
-  );
 
   const {
     pinnedThreads,
@@ -1484,7 +1477,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     workingShelfExpanded,
     toggleWorkingShelf,
     projectFolders,
+    projectFolderGroups,
+    projectExpandedById,
     toggleProjectFolder,
+    collapseOtherProjectFolders,
+    openOtherProjectFolders,
+    collapseAllProjectFolders,
+    openAllProjectFolders,
     toggleProjectFolderShowAll,
     renderedSettledThreads,
     visibleSnoozedThreads,
@@ -1514,7 +1513,75 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       : null,
     keepEmptyFolders: (group) =>
       scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
+    accordion: boringSidebarAccordion,
   });
+
+  const handleProjectFolderContextMenu = useStableCallback(
+    (
+      group: SidebarProjectSnapshot,
+      position: { x: number; y: number },
+      source: ContextMenuSource,
+    ) => {
+      const api = readLocalApi();
+      if (!api) return;
+      const otherState =
+        projectFolderGroups.length > 1
+          ? getProjectFoldersExpansionState(
+              projectFolderGroups,
+              projectExpandedById,
+              group.projectKey,
+            )
+          : null;
+      void (async () => {
+        const clicked = await settlePromise(() =>
+          api.contextMenu.show(
+            [
+              { id: "new-thread", label: gt`New thread` },
+              { id: "copy-path", label: gt`Copy path` },
+              ...(canPinProject(group)
+                ? [
+                    group.pinned
+                      ? { id: "unpin", label: gt`Unpin project`, icon: "pin-off" }
+                      : { id: "pin", label: gt`Pin project`, icon: "pin" },
+                  ]
+                : []),
+              ...(otherState?.anyExpanded
+                ? [{ id: "collapse-other-projects", label: gt`Collapse all other projects` }]
+                : []),
+              ...(otherState?.anyCollapsed
+                ? [{ id: "open-other-projects", label: gt`Open all other projects` }]
+                : []),
+              { id: "project-settings", label: gt`Project settings`, icon: "settings" },
+            ],
+            position,
+            source,
+          ),
+        );
+        if (clicked._tag === "Failure") return;
+        switch (clicked.value) {
+          case "new-thread":
+            startThreadInProjectFolder(group);
+            return;
+          case "copy-path":
+            copyPathToClipboard(group.workspaceRoot, { path: group.workspaceRoot });
+            return;
+          case "pin":
+          case "unpin":
+            setProjectGroupPinned(group, clicked.value === "pin");
+            return;
+          case "collapse-other-projects":
+            collapseOtherProjectFolders(group);
+            return;
+          case "open-other-projects":
+            openOtherProjectFolders(group);
+            return;
+          case "project-settings":
+            openProjectSettings(group);
+            return;
+        }
+      })();
+    },
+  );
 
   const setThreadGroups = useSetThreadGroups();
   const { outlines, groupOutlines, groupOutlinesByGroup, toggleGroup, orderedThreadKeys } =
@@ -3722,6 +3789,24 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     : null;
 
   const viewed = newThreadContext.activeThread ?? newThreadContext.activeDraftThread;
+  const expandedProjectFolders = projectFolders?.filter((folder) => !folder.collapsed) ?? [];
+  // The folder holding the viewed thread; with no viewed folder, the only open one.
+  const activeProjectGroup =
+    (viewed
+      ? projectFolders?.find((folder) =>
+          folder.group.memberProjectRefs.some(
+            (ref) =>
+              ref.environmentId === viewed.environmentId && ref.projectId === viewed.projectId,
+          ),
+        )?.group
+      : undefined) ??
+    (expandedProjectFolders.length === 1 ? expandedProjectFolders[0]!.group : null);
+  const toggleBoringSidebar = (enabled: boolean) => {
+    void updateClientSettings({ boringSidebarEnabled: enabled });
+  };
+  const toggleProjectAccordion = (enabled: boolean) => {
+    void updateClientSettings({ boringSidebarAccordion: enabled });
+  };
   const hasEnvironmentFilter = excludedEnvironmentIds.size > 0;
   const canReuseCurrentProject = shouldCreateNewThreadInCurrentProject(
     hasEnvironmentFilter,
@@ -3814,6 +3899,25 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   onToggleProjectScopeKey={toggleProjectScopeKey}
                   onOpenProjectSettings={openProjectSettings}
                   onOpenAddProject={openAddProjectCommandPalette}
+                />
+              }
+              projectOrganize={
+                <SidebarProjectOrganizeMenu
+                  sortOrder={projectSortOrder}
+                  onChangeSortOrder={(sortOrder) => {
+                    void updateClientSettings({ sidebarProjectSortOrder: sortOrder });
+                  }}
+                  boringSidebarEnabled={boringSidebarEnabled}
+                  onToggleBoringSidebar={toggleBoringSidebar}
+                  boringSidebarAccordion={boringSidebarAccordion}
+                  onToggleAccordion={toggleProjectAccordion}
+                  folders={projectFolderGroups}
+                  projectExpandedById={projectExpandedById}
+                  activeProjectGroup={activeProjectGroup}
+                  onCollapseOtherProjects={collapseOtherProjectFolders}
+                  onOpenOtherProjects={openOtherProjectFolders}
+                  onCollapseAllProjects={collapseAllProjectFolders}
+                  onOpenAllProjects={openAllProjectFolders}
                 />
               }
               onNewThread={handleNewThreadClick}

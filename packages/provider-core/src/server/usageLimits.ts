@@ -135,6 +135,7 @@ export function applyUsageLimitsUpdate(input: {
   return {
     ...limits,
     ...(previous?.resetCredits !== undefined ? { resetCredits: previous.resetCredits } : {}),
+    ...(previous?.deepSeekFree ? { deepSeekFree: previous.deepSeekFree } : {}),
     ...(previous?.zeroSpendCap ? { zeroSpendCap: true } : {}),
     ...(unavailable !== undefined ? { unavailable } : {}),
   };
@@ -180,7 +181,11 @@ export function resolveUsageLimitsAfterProbe(input: {
     (published.unavailable.reason !== "probeFailed" || previous === undefined)
   )
     return probed;
-  if (probed?.unavailable?.reason === "probeFailed") return published;
+  if (probed?.unavailable?.reason === "probeFailed") {
+    // Local history can advance even when the remote workspace probe fails.
+    if (probed.deepSeekFree === published.deepSeekFree) return published;
+    return { ...published, deepSeekFree: probed.deepSeekFree };
+  }
   if (
     probed &&
     !probed.unavailable &&

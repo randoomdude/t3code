@@ -146,6 +146,7 @@ export interface AntigravityAdapterOptions {
   readonly continuationRequests?: Parameters<typeof makeAcpAdapter>[0]["continuationRequests"];
   /** The agent's GEMINI_HOME. Its session logs show turns that ended on an upstream error. */
   readonly profileDirectory?: string;
+  readonly creditFallbackEnabled?: Effect.Effect<boolean>;
 }
 
 /**
@@ -397,6 +398,7 @@ export function makeAntigravityAcpAdapterFlavor(
 
   return {
     driver: ANTIGRAVITY_PROVIDER,
+    creditFallbackEnabled: options.creditFallbackEnabled ?? Effect.succeed(false),
     runtimeHarness: "Antigravity",
     capabilities: AntigravityProviderCapabilities,
     supportsNativeGoals: options.supportsNativeGoals ?? Effect.succeed(false),

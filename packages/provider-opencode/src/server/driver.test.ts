@@ -2,6 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -497,10 +498,38 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
     }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
   );
 
-  it.effect.each([{ name: "reads no Go key before usage access is allowed", usageAccess: false }])(
-    "$name when the local server has no Console workspace",
-    ({ usageAccess }) =>
+  it.effect.each([
+    {
+      name: "reads neither secrets nor local usage before consent",
+      usageAccess: false,
+      id: "opencode",
+    },
+    { name: "reports DeepSeek usage alongside Go windows", usageAccess: true, id: "opencode" },
+    {
+      name: "does not duplicate shared history on named instances",
+      usageAccess: true,
+      id: "opencode-secondary",
+    },
+  ])(
+    "$name when the local OpenCode 2 server reports no Console workspace limits",
+    ({ usageAccess, id }) =>
       Effect.gen(function* () {
+        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+        const database = NodePath.join(directory, "opencode.db");
+        const db = new NodeSqlite.DatabaseSync(database);
+        try {
+          db.exec(
+            "CREATE TABLE session_message (type TEXT, time_created INTEGER, time_updated INTEGER, data TEXT)",
+          );
+          db.prepare("INSERT INTO session_message VALUES ('assistant',0,0,?)").run(
+            JSON.stringify({
+              model: { providerID: "opencode", id: "deepseek-v4.1-flash-free" },
+              tokens: { input: 42 },
+            }),
+          );
+        } finally {
+          db.close();
+        }
         let goUsageReads = 0;
         const usageStarted = yield* Deferred.make<void>();
         const server = HttpClient.make((request) => {
@@ -543,10 +572,11 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
             }),
         };
         const instance = yield* OpenCodeDriver.create({
-          instanceId: ProviderInstanceId.make("opencode-go-key-only"),
+          instanceId: ProviderInstanceId.make(id),
           usageAccess: Effect.succeed(usageAccess),
           displayName: undefined,
           environment: [
+            { name: "OPENCODE_DB", sensitive: false, value: database },
             {
               name: "OPENCODE_AUTH_CONTENT",
               sensitive: true,
@@ -571,6 +601,10 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
         yield* TestClock.adjust("5 seconds");
         const [snapshot] = Array.from(yield* Fiber.join(initial));
         assert.strictEqual(snapshot?.usageLimits?.unavailable, undefined);
+        assert.strictEqual(
+          snapshot?.usageLimits?.deepSeekFree?.today.input,
+          usageAccess && id === "opencode" ? 42 : undefined,
+        );
         if (!usageAccess) {
           assert.strictEqual(snapshot?.usageLimits?.needsUsageAccess, true);
           assert.strictEqual(goUsageReads, 0);

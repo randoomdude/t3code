@@ -1344,6 +1344,133 @@ describe("AntigravityAdapter workspace changes", () => {
   );
 });
 
+describe("AntigravityAdapter credit retry", () => {
+  it.effect.each([false, true])(
+    "returns the CLI answer after quota exhaustion (RPC error: %s)",
+    (rpc) =>
+      Effect.gen(function* () {
+        const profile = yield* makeAgyProfile("t3-agy-credit-");
+        const answer = Promise.withResolvers<string>();
+        const prompts: string[] = [];
+        const agy = yield* openAgyHarness({
+          instanceId: ProviderInstanceId.make("antigravity"),
+          cwd: profile.dir,
+          profileDirectory: profile.dir,
+          flavorOverrides: {
+            creditFallbackEnabled: Effect.succeed(true),
+            creditFallbackRunner: (req) => {
+              prompts.push(req.prompt);
+              return answer.promise;
+            },
+          },
+          runtime: {
+            onPrompt: () =>
+              rpc
+                ? Effect.fail(
+                    acpRequestError({
+                      code: 429,
+                      message: "Individual quota reached. Resets in 2h.",
+                    }),
+                  )
+                : Effect.succeed({ stopReason: "refusal" as const }),
+          },
+        });
+        const turn = yield* agy.thread.startTurn(
+          "Finish the requested edits",
+          rpc ? {} : { createdBy: "agent", creationSource: "server" },
+        );
+        if (!rpc) {
+          yield* Queue.take(agy.promptCallbacks);
+          yield* agy.send(AGY_USAGE);
+          yield* TestClock.adjust("5 seconds");
+        }
+        answer.resolve("Completed the edits.");
+        const result = yield* turn.awaitTerminal();
+        assert.equal(prompts.length, 1, result.failure?.message);
+        assert.equal(result.status, "completed");
+        assert.include(JSON.stringify(agy.harness.turnItems(turn)), "Completed the edits.");
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect.each(["claude-opus-5-5", "claude-sonnet-5-5"] as const)(
+    "retries Antigravity %s with AI credits enabled and model-neutral notice",
+    (model) =>
+      Effect.gen(function* () {
+        const profile = yield* makeAgyProfile("t3-agy-claude-credit-");
+        const answer = Promise.withResolvers<string>();
+        const argsSeen: Array<ReadonlyArray<string>> = [];
+        const agy = yield* openAgyHarness({
+          instanceId: ProviderInstanceId.make("antigravity"),
+          cwd: profile.dir,
+          profileDirectory: profile.dir,
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("antigravity"),
+            model,
+            options: [{ id: "thought_level", value: "high" }],
+          },
+          flavorOverrides: {
+            creditFallbackEnabled: Effect.succeed(true),
+            creditFallbackRunner: (req) => {
+              argsSeen.push(req.args);
+              return answer.promise;
+            },
+          },
+          runtime: {
+            configOptions: [
+              {
+                id: "model",
+                name: "Model",
+                category: "model",
+                type: "select",
+                currentValue: model,
+                options: [{ value: model, name: model }],
+              },
+              {
+                id: "thought_level",
+                name: "Thought level",
+                category: "thought_level",
+                type: "select",
+                currentValue: "high",
+                options: [
+                  { value: "low", name: "Low" },
+                  { value: "medium", name: "Medium" },
+                  { value: "high", name: "High" },
+                ],
+              },
+            ],
+            models: {
+              currentModelId: model,
+              availableModels: [{ modelId: model, name: model }],
+            },
+            onPrompt: () =>
+              Effect.fail(
+                acpRequestError({
+                  code: 429,
+                  message: "Individual quota reached. Resets in 2h.",
+                }),
+              ),
+          },
+        });
+        const turn = yield* agy.thread.startTurn("Finish the Claude edits");
+        answer.resolve("Completed with credits.");
+        const result = yield* turn.awaitTerminal();
+        assert.equal(argsSeen.length, 1, result.failure?.message);
+        const args = argsSeen[0]!;
+        const modelFlagIndex = args.indexOf("--model");
+        assert.equal(args[modelFlagIndex + 1], `${model}-high`);
+        const settingsFlagIndex = args.indexOf("--settings");
+        assert.deepEqual(JSON.parse(args[settingsFlagIndex + 1] ?? "{}"), { useG1Credits: true });
+        assert.equal(result.status, "completed");
+        const itemsJson = JSON.stringify(agy.harness.turnItems(turn));
+        assert.include(
+          itemsJson,
+          "Antigravity quota reached. Retrying in Antigravity CLI with AI credits enabled.",
+        );
+        assert.include(itemsJson, "Completed with credits.");
+      }).pipe(Effect.provide(layerSession)),
+  );
+});
+
 describe("AntigravityAdapter silent prompts", () => {
   // regression: #44286 agy finished the reply but never answered session/prompt
   it.effect("completes a silent prompt whose session log already records the finished reply", () =>

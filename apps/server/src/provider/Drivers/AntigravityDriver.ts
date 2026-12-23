@@ -1230,6 +1230,18 @@ export const AntigravityDriver: ProviderDriver<
       ]) {
         const makeNativeLogger = yield* makeAcpNativeLoggerFactory();
         return yield* makeAntigravityAdapter({
+          // Paid retries require a local opt-in for this personal Google profile.
+          creditFallbackEnabled:
+            auth.authMethod === "oauth-personal"
+              ? Effect.all([
+                  fileSystem
+                    .exists(path.join(profileDirectory, "allow-antigravity-credit-retry"))
+                    .pipe(Effect.orElseSucceed(() => false)),
+                  fileSystem
+                    .exists(path.join(profileDirectory, "allow-gemini-credit-retry"))
+                    .pipe(Effect.orElseSucceed(() => false)),
+                ]).pipe(Effect.map(([neutral, legacy]) => neutral || legacy))
+              : Effect.succeed(false),
           instanceId,
           selfInvocation,
           makeRuntime,

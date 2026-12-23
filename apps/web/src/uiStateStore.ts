@@ -353,6 +353,26 @@ function setProjectExpanded(
   };
 }
 
+function setProjectExpandedMap(
+  state: UiState,
+  updates: Readonly<Record<string, boolean>>,
+): UiState {
+  const nextEntries = Object.entries(updates).filter(
+    ([projectId, expanded]) => state.projectExpandedById[projectId] !== expanded,
+  );
+  if (nextEntries.length === 0) {
+    return state;
+  }
+  const projectExpandedById = { ...state.projectExpandedById };
+  for (const [projectId, expanded] of nextEntries) {
+    projectExpandedById[projectId] = expanded;
+  }
+  return {
+    ...state,
+    projectExpandedById,
+  };
+}
+
 type ProjectOrderGroup = {
   readonly memberProjects: ReadonlyArray<{
     readonly physicalProjectKey: string;
@@ -394,6 +414,7 @@ interface UiStateStore extends UiState {
   setSidebarProjectScopeKeys: (projectKeys: readonly string[]) => void;
   setPullRequestMergeMethod: (method: PullRequestMergeMethod) => void;
   setProjectExpanded: (projectIds: string | readonly string[], expanded: boolean) => void;
+  setProjectExpandedMap: (updates: Readonly<Record<string, boolean>>) => void;
   reorderProjects: (groups: readonly ProjectOrderGroup[], from: number, to: number) => void;
 }
 
@@ -451,6 +472,7 @@ export const useUiStateStore = create<UiStateStore>((set) => ({
   setPullRequestMergeMethod: (method) => set((state) => setPullRequestMergeMethod(state, method)),
   setProjectExpanded: (projectIds, expanded) =>
     set((state) => setProjectExpanded(state, projectIds, expanded)),
+  setProjectExpandedMap: (updates) => set((state) => setProjectExpandedMap(state, updates)),
   reorderProjects: (groups, from, to) => set((state) => reorderProjects(state, groups, from, to)),
 }));
 

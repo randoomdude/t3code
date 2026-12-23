@@ -143,6 +143,13 @@ describe("sidebar header new thread", () => {
       </SidebarProvider>,
     );
 
+    if (scenario.mode === "boring") {
+      await userEvent.click(screen.getByRole("button", { name: "Sort and organize projects" }));
+      await expect.element(page.getByText("Accordion mode")).toBeVisible();
+      await userEvent.click(page.getByText("Manual (drag order)"));
+      await expect.poll(() => getClientSettings().sidebarProjectSortOrder).toBe("manual");
+      await userEvent.keyboard("{Escape}");
+    }
     await userEvent.click(screen.getByRole("button", { name: "New thread", exact: true }), {
       modifiers: scenario.shift ? ["Shift"] : [],
     });

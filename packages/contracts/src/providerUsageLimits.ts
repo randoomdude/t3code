@@ -43,12 +43,33 @@ export const ServerProviderResetCredits = Schema.Struct({
 });
 export type ServerProviderResetCredits = typeof ServerProviderResetCredits.Type;
 
+const DeepSeekPeriod = Schema.Struct({
+  requests: NonNegativeInt,
+  input: NonNegativeInt,
+  output: NonNegativeInt,
+  reasoning: NonNegativeInt,
+  cached: NonNegativeInt,
+  cost: Schema.Finite,
+  limits: NonNegativeInt,
+});
+
+/** Observed OpenCode steps, independent of subscription windows and remaining quota. */
+export const DeepSeekFreeUsage = Schema.Struct({
+  today: DeepSeekPeriod,
+  week: DeepSeekPeriod,
+  lastLimitAt: Schema.optional(IsoDateTime),
+  retryAt: Schema.optional(IsoDateTime),
+  lastSuccessAt: Schema.optional(IsoDateTime),
+});
+export type DeepSeekFreeUsage = typeof DeepSeekFreeUsage.Type;
+
 /** Clear bars for unavailable accounts; retain last good bars after a failed probe. */
 export const ServerProviderUsageLimits = Schema.Struct({
   checkedAt: IsoDateTime,
   windows: ForwardCompatibleArray(ServerProviderUsageWindow),
   /** A $0 monthly spend cap has no percentage, so it cannot be a window. */
   zeroSpendCap: Schema.optional(Schema.Boolean),
+  deepSeekFree: Schema.optional(DeepSeekFreeUsage),
   credentialFingerprint: Schema.optional(TrimmedNonEmptyString),
   resetCredits: Schema.optional(ServerProviderResetCredits),
   externalUsage: Schema.optional(

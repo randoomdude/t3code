@@ -164,6 +164,36 @@ describe("uiStateStore persistence", () => {
     });
   });
 
+  it("applies a project expansion map in one update and one persisted write", async () => {
+    const tab = Object.assign(new EventTarget(), { localStorage: localStorageStub });
+    vi.stubGlobal("window", tab);
+    vi.resetModules();
+    const { useUiStateStore } = await import("./uiStateStore");
+    const store = useUiStateStore;
+    const writes = vi.spyOn(localStorageStub, "setItem");
+    store.setState({ projectExpandedById: { a: true, b: true } });
+    let updates = 0;
+    const unsubscribe = store.subscribe((state, previous) => {
+      if (state.projectExpandedById !== previous.projectExpandedById) updates += 1;
+    });
+
+    store.getState().setProjectExpandedMap({ a: true, b: false, c: false });
+    expect(store.getState().projectExpandedById).toEqual({ a: true, b: false, c: false });
+    expect(updates).toBe(1);
+
+    const unchanged = store.getState().projectExpandedById;
+    store.getState().setProjectExpandedMap({ a: true, b: false });
+    expect(store.getState().projectExpandedById).toBe(unchanged);
+    expect(updates).toBe(1);
+    unsubscribe();
+
+    tab.dispatchEvent(new Event("beforeunload"));
+    expect(writes).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(localStorageStub.getItem(PERSISTED_STATE_KEY)!)).toMatchObject({
+      projectExpandedById: { a: true, b: false, c: false },
+    });
+  });
+
   it("restores each tab's own project filter after a reload", async () => {
     const openTab = () =>
       Object.assign(new EventTarget(), {

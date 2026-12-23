@@ -1,5 +1,6 @@
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { ServerProviderUsageLimits } from "@t3tools/contracts/providerUsageLimits";
 import type { ServerProviderModel } from "@t3tools/contracts/server";
 import { settingsSecretLiteral } from "@t3tools/contracts/settingsSecretValue";
 import { OpenCodeSettings } from "../settings.ts";
@@ -41,6 +42,7 @@ import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textG
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import { openCodeUsageReader, type OpenCodeUsageReaderEnv } from "./usage.ts";
 import { withUsageAccess, workspaceUsage } from "@t3tools/provider-core/server/usageLimits";
+import { readDeepSeekUsage } from "./deepSeekUsage.ts";
 import { readOpenCodeGoUsageLimits } from "./usageLimits.ts";
 import { loadOpenCode2Catalog, loadOpenCode2DirectoryCatalog } from "./openCode2Catalog.ts";
 import {
@@ -614,7 +616,7 @@ export const OpenCodeDriver: ProviderDriver<
       Effect.provideService(Digest.Digest, digest),
     );
     let unsupportedUsageVersion: string | undefined;
-    const checkUsageLimits = Effect.gen(function* () {
+    const checkWorkspaceUsageLimits = Effect.gen(function* () {
       if (!effectiveConfig.enabled) return yield* legacyUsageLimits;
       const runtime = yield* runtimeProbe.get;
       if (runtime.generation === "v1" || runtime.version === unsupportedUsageVersion)
@@ -645,6 +647,36 @@ export const OpenCodeDriver: ProviderDriver<
         })),
       ),
     );
+    // Named instances often share the same local history. Only attach it once, to
+    // the built-in instance, and never attribute local steps to a configured server.
+    const checkUsageLimits = Effect.gen(function* () {
+      const limits: ServerProviderUsageLimits = yield* checkWorkspaceUsageLimits;
+      const database = processEnv.OPENCODE_DB ?? "opencode.db";
+      if (
+        !effectiveConfig.enabled ||
+        instanceId !== "opencode" ||
+        effectiveConfig.serverUrl.trim() ||
+        database === ":memory:" ||
+        !(yield* usageAccess)
+      )
+        return limits;
+      const dataHome =
+        processEnv.XDG_DATA_HOME ||
+        pathService.join(
+          processEnv.HOME || processEnv.USERPROFILE || (yield* HostProcess.HomeDirectory),
+          ".local",
+          "share",
+        );
+      const deepSeekFree = readDeepSeekUsage(
+        pathService.resolve(dataHome, "opencode", database),
+        DateTime.toEpochMillis(yield* DateTime.now),
+      );
+      if (!deepSeekFree) return limits;
+      const result = { ...limits, deepSeekFree };
+      const workspace = workspaceUsage.get(limits);
+      if (workspace) workspaceUsage.set(result, workspace);
+      return result;
+    });
     const checkProvider = Effect.all(
       {
         // A configured loopback server reports its running version. Probe the local

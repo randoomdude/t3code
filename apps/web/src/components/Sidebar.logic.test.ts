@@ -33,6 +33,13 @@ import {
   type SidebarSection,
   resolveSidebarDropVerb,
   groupSidebarThreadsByProject,
+  sidebarFolderExpansionKeys,
+  planProjectFolderToggle,
+  planCollapseOtherProjectFolders,
+  planOpenOtherProjectFolders,
+  planAllProjectFoldersExpanded,
+  getProjectFoldersExpansionState,
+  type FolderKeyGroup,
   threadGroupDestinations,
   withoutRemovedCheckout,
 } from "./Sidebar.logic";
@@ -52,6 +59,7 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { DEFAULT_INTERACTION_MODE, DEFAULT_RUNTIME_MODE, type Thread } from "../types";
 import { makeThreadFixture, type ThreadFixtureOverrides } from "../test-fixtures";
 import { resolveSidebarRouteReveal } from "./sidebar/routeReveal";
+import { legacyProjectCwdPreferenceKey, resolveProjectExpanded } from "../uiStateStore";
 
 const localEnvironmentId = EnvironmentId.make("environment-local");
 
@@ -1137,5 +1145,166 @@ describe("applySidebarThreadDrop", () => {
         (thread) => thread.id,
       ),
     ).toEqual(["b1", "a2"]);
+  });
+});
+
+describe("project folder expansion planning", () => {
+  const folder = (
+    projectKey: string,
+    options: { readonly physical?: string; readonly root?: string } = {},
+  ): FolderKeyGroup => ({
+    projectKey,
+    memberProjects: [
+      {
+        physicalProjectKey: options.physical ?? `physical:${projectKey}`,
+        workspaceRoot: options.root ?? `/work/${projectKey}`,
+      },
+    ],
+  });
+  const keysOf = (group: FolderKeyGroup) => [
+    group.projectKey,
+    ...group.memberProjects.map((member) => member.physicalProjectKey),
+  ];
+  const a = folder("a");
+  const b = folder("b");
+  const c = folder("c");
+  const all = [a, b, c];
+  const expectKeys = (
+    updates: Record<string, boolean>,
+    groups: readonly FolderKeyGroup[],
+    expanded: boolean,
+  ) => {
+    for (const group of groups) {
+      for (const key of keysOf(group)) expect(updates[key]).toBe(expanded);
+    }
+  };
+
+  it("toggles only the clicked folder without accordion", () => {
+    const opening = planProjectFolderToggle({
+      group: a,
+      folders: all,
+      projectExpandedById: { a: false, b: true },
+      accordion: false,
+    });
+    expectKeys(opening, [a], true);
+    expect(Object.keys(opening).toSorted()).toEqual(keysOf(a).toSorted());
+
+    const closing = planProjectFolderToggle({
+      group: b,
+      folders: all,
+      projectExpandedById: {},
+      accordion: false,
+    });
+    expectKeys(closing, [b], false);
+    expect(Object.keys(closing).toSorted()).toEqual(keysOf(b).toSorted());
+  });
+
+  it("collapses the other folders when accordion opens a folder", () => {
+    const updates = planProjectFolderToggle({
+      group: a,
+      folders: all,
+      projectExpandedById: { a: false, b: true, c: true },
+      accordion: true,
+    });
+    expectKeys(updates, [a], true);
+    expectKeys(updates, [b, c], false);
+  });
+
+  it("lets accordion mode close the open folder without touching the others", () => {
+    const updates = planProjectFolderToggle({
+      group: a,
+      folders: all,
+      projectExpandedById: { a: true, b: false, c: true },
+      accordion: true,
+    });
+    expectKeys(updates, [a], false);
+    expect(Object.keys(updates).toSorted()).toEqual(keysOf(a).toSorted());
+  });
+
+  it("isolates toggles and scoped bulk actions across environments sharing a path", () => {
+    const shared = "/work/shared";
+    const first = folder("first", { root: shared });
+    const second = folder("second", { root: shared });
+    const secondKeys = sidebarFolderExpansionKeys(second);
+    const closing = planProjectFolderToggle({
+      group: first,
+      folders: [first, second],
+      projectExpandedById: {},
+      accordion: false,
+    });
+    expect(resolveProjectExpanded(closing, secondKeys)).toBe(true);
+    expect(resolveProjectExpanded(planAllProjectFoldersExpanded([first], false), secondKeys)).toBe(
+      true,
+    );
+
+    const legacy = { [legacyProjectCwdPreferenceKey(shared)]: false };
+    const opening = planProjectFolderToggle({
+      group: first,
+      folders: [first],
+      projectExpandedById: legacy,
+      accordion: true,
+    });
+    const saved = { ...legacy, ...opening };
+    expect(resolveProjectExpanded(saved, sidebarFolderExpansionKeys(first))).toBe(true);
+    expect(resolveProjectExpanded(saved, secondKeys)).toBe(false);
+    expect(
+      resolveProjectExpanded(
+        { ...legacy, ...planOpenOtherProjectFolders(second, [first, second]) },
+        secondKeys,
+      ),
+    ).toBe(false);
+  });
+
+  it("collapses every other folder and opens the target", () => {
+    const updates = planCollapseOtherProjectFolders(b, all);
+    expectKeys(updates, [b], true);
+    expectKeys(updates, [a, c], false);
+  });
+
+  it("opens every other folder and leaves the target untouched", () => {
+    const updates = planOpenOtherProjectFolders(b, all);
+    expectKeys(updates, [a, c], true);
+    for (const key of keysOf(b)) expect(key in updates).toBe(false);
+  });
+
+  it("opens every folder when there is no target", () => {
+    expectKeys(planOpenOtherProjectFolders(null, all), all, true);
+    expectKeys(planOpenOtherProjectFolders(undefined, all), all, true);
+  });
+
+  it("sets every folder to the same expansion", () => {
+    expectKeys(planAllProjectFoldersExpanded(all, true), all, true);
+    expectKeys(planAllProjectFoldersExpanded(all, false), all, false);
+    expect(planAllProjectFoldersExpanded([], true)).toEqual({});
+  });
+
+  it("summarizes folder expansion, optionally excluding one folder", () => {
+    const expandedById = { a: true, b: false };
+    expect(getProjectFoldersExpansionState(all, expandedById)).toEqual({
+      hasFolders: true,
+      anyExpanded: true,
+      anyCollapsed: true,
+    });
+    // `c` has no saved state and defaults to open.
+    expect(getProjectFoldersExpansionState(all, expandedById, "b")).toEqual({
+      hasFolders: true,
+      anyExpanded: true,
+      anyCollapsed: false,
+    });
+    expect(getProjectFoldersExpansionState(all, { a: false, b: false, c: false }, "a")).toEqual({
+      hasFolders: true,
+      anyExpanded: false,
+      anyCollapsed: true,
+    });
+    expect(getProjectFoldersExpansionState([a], expandedById, "a")).toEqual({
+      hasFolders: false,
+      anyExpanded: false,
+      anyCollapsed: false,
+    });
+    expect(getProjectFoldersExpansionState([], expandedById)).toEqual({
+      hasFolders: false,
+      anyExpanded: false,
+      anyCollapsed: false,
+    });
   });
 });
